@@ -90,6 +90,13 @@
             <option value="5">5</option>
           </select>
         </div>
+        <div class="col-md-4">
+          <label class="form-label">الشمعة للتحليل</label>
+          <select id="candle-mode" class="form-select">
+            <option value="last_closed" selected>آخر شمعة مغلقة</option>
+            <option value="current">الشمعة الحالية</option>
+          </select>
+        </div>
       </div>
 
       <div class="row g-3 mt-1">
@@ -139,5 +146,8 @@
 </div>
 
 <script src="/static/main.js"></script>
+
+<!-- <script src="{{ url_for('static', filename='main.js') }}"></script> -->
+
 </body>
 </html>

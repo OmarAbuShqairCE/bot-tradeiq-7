@@ -7,6 +7,12 @@ from zoneinfo import ZoneInfo
 import math
 import os
 
+import logging
+
+# إعداد اللوجينج لإظهار المخرجات في الكونسول
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
+
 app = Flask(__name__)
 
 TWELVE_BASE = "https://api.twelvedata.com/time_series"
@@ -41,7 +47,8 @@ def fetch_time_series(api_key: str, symbol: str, interval: str, outputsize: int 
     df["datetime"] = pd.to_datetime(df["datetime"])
     # تحويل الأعمدة العددية الأساسية
     for col in ["open", "high", "low", "close"]:
-        df[col] = pd.to_numeric(df.get(col), errors="coerce")
+        #df[col] = pd.to_numeric(df.get(col), errors="coerce")
+        df[col] = pd.to_numeric(df[col], errors="coerce")
     # بعض الأزواج (خصوصًا الفوركس) قد لا تحتوي على عمود الحجم في الخطة المجانية
     if "volume" in df.columns:
         df["volume"] = pd.to_numeric(df["volume"], errors="coerce")
@@ -178,8 +185,7 @@ def decide_signal_with_confidence(row, selected: set):
 
     # نحول القوة إلى نسبة مئوية ناعمة باستخدام سيجمويد لضبط النطاق
     k = 1.5
-    from math import exp
-    base = (1.0 / (1.0 + exp(-k * (avg_abs * (1 if direction != 'HOLD' else 0)))))  # 0..1
+    base = (1.0 / (1.0 + math.exp(-k * (avg_abs * (1 if direction != 'HOLD' else 0)))))  # 0..1
     conf_pct = round(base * 100.0, 2)
     return {"ui_signal": direction, "confidence": conf_pct}
 
@@ -215,16 +221,19 @@ def individual_indicator_accuracy(df: pd.DataFrame, indicators: list[str], horiz
 
 @app.route("/")
 def index():
+    logger.info("تم طلب الصفحة الرئيسية")
     return render_template("index.html")
 
 @app.route("/analyze", methods=["POST"])
 def analyze():
+    logger.info("تم طلب التحليل")
     data = request.get_json(force=True)
     api_key = data.get("api_key", "").strip()
     symbol = data.get("symbol", "EUR/USD").strip()
     interval = data.get("interval", "1min").strip()
     indicators = data.get("indicators", [])
     outputsize = int(data.get("outputsize", 300))
+    use_current_candle = bool(data.get("use_current_candle", False))
     # horizon from client (default 3 for short intervals else 2)
     try:
         horizon = int(data.get("horizon", 3))
@@ -243,12 +252,12 @@ def analyze():
         if "Volume" in indicators:
             df["vol_ma20"] = df["volume"].rolling(20).mean()
 
-        if len(df) < 2:
+        if (not use_current_candle and len(df) < 2) or (use_current_candle and len(df) < 1):
             return jsonify({"error": "بيانات غير كافية للتحليل"}), 400
 
-        last_idx = len(df) - 2
+        last_idx = (len(df) - 1) if use_current_candle else (len(df) - 2)
         entry_row = df.iloc[last_idx]
-        exit_row = df.iloc[last_idx + 1]
+        exit_row = df.iloc[last_idx + 1] if (last_idx + 1) < len(df) else df.iloc[last_idx]
 
         signal = signal_from_row(entry_row, set(indicators))
 
@@ -302,6 +311,17 @@ def analyze():
         analysis_time_hms = analysis_dt.strftime("%H:%M:%S")
         entry_time_hms = planned_entry_dt.strftime("%H:%M:%S")
         exit_time_hms = planned_exit_dt.strftime("%H:%M:%S")
+        #----------------------------------------------------
+                # معلومات Debug للتحقق من الاتجاه
+        debug_info = {
+            "entry_candle_time": entry_row.get("datetime", "").isoformat() if hasattr(entry_row.get("datetime", ""), "isoformat") else str(entry_row.get("datetime", "")),
+            "entry_close": try_float(entry_row.get("close")),
+            "macd_hist": try_float(entry_row.get("macd_hist")),
+            "macd_value": try_float(entry_row.get("macd")),
+            "macd_signal": try_float(entry_row.get("macd_signal")),
+            "rsi": try_float(entry_row.get("rsi")),
+            "ema50": try_float(entry_row.get("ema50")),
+        }
 
         return jsonify({
             "analysis_time": analysis_time,
@@ -314,15 +334,18 @@ def analyze():
             "analysis_time_hms": analysis_time_hms,
             "duration": duration_str,
             "selected_indicators": indicators,
-            "signal": signal,  # للإسناد الخلفي (CALL/PUT/None)
-            "ui_signal": ui_sig.get("ui_signal"),  # UP/DOWN/HOLD
-            "confidence": ui_sig.get("confidence"),  # نسبة الثقة %
+            "signal": signal,
+            "ui_signal": ui_sig.get("ui_signal"),
+            "confidence": ui_sig.get("confidence"),
             "indicator_values": indicator_values,
             "overall_accuracy": bt["accuracy"],
             "overall_signals": bt["total"],
             "per_indicator_accuracy": per_ind,
             "top_accuracy": top,
+            "debug_info": debug_info,  # ← أضف هذا
         })
+
+       
 
     except Exception as e:
         return jsonify({"error": str(e)}), 500
